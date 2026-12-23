@@ -1,0 +1,22 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Elektrobock EOB PT-WiFi",
+        "description": "Zadejte přihlašovací údaje k účtu EOB PT-WiFi.",
+        "data": {
+          "username": "E-mail",
+          "password": "Heslo"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Nepodařilo se připojit k serverům Elektrobock",
+      "invalid_auth": "Neplatný e-mail nebo heslo",
+      "no_devices": "Na tomto účtu nebyl nalezen žádný podporovaný termostat EOB PT-WiFi"
+    },
+    "abort": {
+      "already_configured": "Tento účet je již nakonfigurován"
+    }
+  }
+}

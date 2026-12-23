@@ -1,0 +1,11 @@
+{
+  "domain": "eob_pt_wifi",
+  "name": "Elektrobock EOB PT-WiFi",
+  "codeowners": ["@pipikej"],
+  "config_flow": true,
+  "documentation": "https://github.com/pipikej/elektrobock-pt-wifi-ha",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/pipikej/elektrobock-pt-wifi-ha/issues",
+  "requirements": ["paho-mqtt>=2.0.0"],
+  "version": "0.1.0"
+}

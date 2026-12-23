@@ -1,0 +1,267 @@
+"""Binary TLV protocol encoder/decoder for Elektrobock EOB PT-WiFi (BT725 WiFi)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from .const import (
+    FRAME_REQUEST,
+    FRAME_RESPONSE,
+    LENGTH_RESPONSE_FLAG,
+    READ_FLAG,
+    STATUS_FLAG_HEATING_BIT,
+    STATUS_FLAG_TEMP_OVERRIDE_BIT,
+    STATUS_MODE_AUTO_BIT,
+    STATUS_MODE_ON_BIT,
+    TEMP_MAX,
+    TEMP_MIN,
+    TLV_DATETIME,
+    TLV_PROGRAM,
+    TLV_STATUS,
+    TLV_TARGET_TEMP,
+    TLV_VERSION,
+    WRITE_MODE_AUTO,
+    WRITE_MODE_MANU,
+    WRITE_MODE_OFF,
+)
+
+
+@dataclass
+class ThermostatStatus:
+    """Decoded 0x8002 status payload from BT725 WiFi."""
+
+    current_temp: float
+    target_temp: float
+    program_id: int
+    mode: str  # "auto", "manu", "off"
+    is_heating: bool
+    is_temp_override: bool
+    raw_mode_byte: int
+    raw_flags_byte: int
+    aux_temp: float | None = None
+    raw_hex: str = ""
+
+
+@dataclass
+class DeviceState:
+    """Aggregated state parsed from MQTT responses."""
+
+    status: ThermostatStatus | None = None
+    firmware: str | None = None
+    device_type_from_fw: int | None = None
+    device_time: datetime | None = None
+    programs: dict[int, str] = field(default_factory=dict)
+    raw_items: dict[int, bytes] = field(default_factory=dict)
+
+
+def encode_temp(temp: float) -> int:
+    """Encode °C temperature to half-degree byte (e.g. 21.0 -> 0x2a)."""
+    clamped = max(TEMP_MIN, min(TEMP_MAX, temp))
+    return int(round(clamped * 2))
+
+
+def decode_temp(raw_byte: int) -> float:
+    """Decode half-degree byte to °C (e.g. 0x2a -> 21.0)."""
+    return raw_byte / 2.0
+
+
+def build_tlv(item_id: int, payload: bytes = b"") -> bytes:
+    """Build a single TLV item."""
+    return item_id.to_bytes(2, "big") + len(payload).to_bytes(2, "big") + payload
+
+
+def build_frame(tlvs: list[bytes]) -> bytes:
+    """Wrap one or more TLV items in a 0x7FFF request frame."""
+    body = b"".join(tlvs)
+    return FRAME_REQUEST.to_bytes(2, "big") + len(body).to_bytes(2, "big") + body
+
+
+def build_status_poll_frame() -> bytes:
+    """Build standard status poll frame (status, version, target temp, datetime)."""
+    return build_frame(
+        [
+            build_tlv(READ_FLAG | TLV_STATUS),
+            build_tlv(READ_FLAG | TLV_VERSION),
+            build_tlv(READ_FLAG | TLV_TARGET_TEMP),
+            build_tlv(READ_FLAG | TLV_DATETIME),
+        ]
+    )
+
+
+def build_programs_read_frames() -> list[bytes]:
+    """Build frames to read all 9 weekly programs (split 1..6 and 7..9 like the app)."""
+    frame1 = build_frame([build_tlv(READ_FLAG | TLV_PROGRAM, bytes([i])) for i in range(1, 7)])
+    frame2 = build_frame([build_tlv(READ_FLAG | TLV_PROGRAM, bytes([i])) for i in range(7, 10)])
+    return [frame1, frame2]
+
+
+def build_control_frame(program_id: int, mode: str, target_temp: float) -> bytes:
+    """Build a 0x0002 control write frame.
+
+    Args:
+        program_id: Program number 1..9.
+        mode: "auto", "manu", or "off".
+        target_temp: Target temperature in °C (0.5°C steps).
+    """
+    prog = max(1, min(9, int(program_id)))
+    if mode == "auto":
+        mode_byte = WRITE_MODE_AUTO
+    elif mode == "manu":
+        mode_byte = WRITE_MODE_MANU
+    elif mode == "off":
+        mode_byte = WRITE_MODE_OFF
+    else:
+        raise ValueError(f"Unsupported mode: {mode}")
+
+    temp_byte = encode_temp(target_temp)
+    return build_frame([build_tlv(TLV_STATUS, bytes([prog, mode_byte, temp_byte]))])
+
+
+def parse_frame(data: bytes) -> dict[int, bytes]:
+    """Parse an incoming 0xFFFF response frame into {tlv_id: payload}."""
+    if len(data) < 4:
+        return {}
+
+    frame_type = int.from_bytes(data[0:2], "big")
+    if frame_type != FRAME_RESPONSE:
+        return {}
+
+    raw_len = int.from_bytes(data[2:4], "big")
+    body_len = raw_len & ~LENGTH_RESPONSE_FLAG
+    body = data[4 : 4 + body_len]
+
+    items: dict[int, bytes] = {}
+    offset = 0
+    while offset + 4 <= len(body):
+        item_id = int.from_bytes(body[offset : offset + 2], "big")
+        item_raw_len = int.from_bytes(body[offset + 2 : offset + 4], "big")
+        item_len = item_raw_len & ~LENGTH_RESPONSE_FLAG
+        offset += 4
+        if offset + item_len > len(body):
+            break
+        payload = body[offset : offset + item_len]
+        offset += item_len
+        # For repeated IDs like 0x800d (programs), store all under a list or handle separately
+        if item_id == (READ_FLAG | TLV_PROGRAM):
+            items.setdefault(item_id, b"")
+            items[item_id] += len(payload).to_bytes(2, "big") + payload
+        else:
+            items[item_id] = payload
+    return items
+
+
+def decode_status(payload: bytes) -> ThermostatStatus | None:
+    """Decode 10-byte 0x8002 status payload."""
+    if len(payload) < 8:
+        return None
+
+    # Byte 0 = integer °C, Byte 1 = tenths (0..9)
+    current_temp = round(payload[0] + (payload[1] / 10.0), 1)
+    program_id = payload[3]
+    mode_byte = payload[4]
+    target_temp = decode_temp(payload[5])
+    flags_byte = payload[7]
+    aux_temp = decode_temp(payload[9]) if len(payload) >= 10 else None
+
+    if not (mode_byte & STATUS_MODE_ON_BIT):
+        mode = "off"
+    elif mode_byte & STATUS_MODE_AUTO_BIT:
+        mode = "auto"
+    else:
+        mode = "manu"
+
+    is_heating = bool(flags_byte & STATUS_FLAG_HEATING_BIT)
+    is_temp_override = bool(flags_byte & STATUS_FLAG_TEMP_OVERRIDE_BIT)
+
+    return ThermostatStatus(
+        current_temp=current_temp,
+        target_temp=target_temp,
+        program_id=program_id,
+        mode=mode,
+        is_heating=is_heating,
+        is_temp_override=is_temp_override,
+        raw_mode_byte=mode_byte,
+        raw_flags_byte=flags_byte,
+        aux_temp=aux_temp,
+        raw_hex=payload.hex(" "),
+    )
+
+
+def decode_version(payload: bytes) -> tuple[str | None, int | None]:
+    """Decode 0x8003 version payload (e.g. 20 04 11 a0 02 -> ('20.04', 17))."""
+    if len(payload) < 3:
+        return None, None
+    fw_str = f"{payload[0]:02x}.{payload[1]:02x}"
+    dev_type = payload[2]
+    return fw_str, dev_type
+
+
+def decode_datetime(payload: bytes) -> datetime | None:
+    """Decode 6-byte 0x8007 datetime payload (YY MM DD HH MM SS)."""
+    if len(payload) < 6:
+        return None
+    try:
+        return datetime(
+            2000 + payload[0],
+            payload[1],
+            payload[2],
+            payload[3],
+            payload[4],
+            payload[5],
+        )
+    except ValueError:
+        return None
+
+
+def decode_programs(packed_payload: bytes) -> dict[int, str]:
+    """Decode one or more 0x800D program payloads into {program_id: name}."""
+    programs: dict[int, str] = {}
+    offset = 0
+    while offset + 2 <= len(packed_payload):
+        plen = int.from_bytes(packed_payload[offset : offset + 2], "big")
+        offset += 2
+        if offset + plen > len(packed_payload):
+            break
+        chunk = packed_payload[offset : offset + plen]
+        offset += plen
+        if len(chunk) >= 102:
+            prog_id = chunk[0]
+            # Last 16 bytes: null-terminated ASCII/Latin-1 program name
+            raw_name = chunk[86:102].split(b"\x00", 1)[0].decode("latin-1", errors="ignore").strip()
+            programs[prog_id] = raw_name or f"Program {prog_id}"
+    return programs
+
+
+def apply_frame_to_state(state: DeviceState, data: bytes) -> dict[str, Any]:
+    """Parse an incoming MQTT frame and update DeviceState in place."""
+    items = parse_frame(data)
+    updated: dict[str, Any] = {}
+
+    for item_id, payload in items.items():
+        state.raw_items[item_id] = payload
+
+        if item_id == (READ_FLAG | TLV_STATUS):
+            status = decode_status(payload)
+            if status:
+                state.status = status
+                updated["status"] = status
+        elif item_id == (READ_FLAG | TLV_VERSION):
+            fw, dtype = decode_version(payload)
+            if fw:
+                state.firmware = fw
+                state.device_type_from_fw = dtype
+                updated["firmware"] = fw
+        elif item_id == (READ_FLAG | TLV_DATETIME):
+            dt = decode_datetime(payload)
+            if dt:
+                state.device_time = dt
+                updated["device_time"] = dt
+        elif item_id == (READ_FLAG | TLV_PROGRAM):
+            progs = decode_programs(payload)
+            if progs:
+                state.programs.update(progs)
+                updated["programs"] = progs
+
+    return updated
