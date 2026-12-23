@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1
+- Added integration brand icon (`brand/icon.png`) for Home Assistant UI and HACS validation.
+
 ## 0.2.0
 - Added weekly program schedule decoding (`0x800D`) and writing (`0x000D`).
 - Added `eob_pt_wifi.set_program` Home Assistant action for updating program names and daily time/temperature slots.
