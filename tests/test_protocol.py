@@ -89,6 +89,12 @@ def test_parse_override_and_manu_responses():
     assert state.status.is_heating is False
     assert state.status.is_temp_override is False
 
+    # Fractional temperature: 14 00 08 -> 20.8 °C
+    raw_frac = bytes.fromhex("ff ff 40 0e 80 02 40 0a 14 00 08 01 09 2a 00 20 00 29")
+    apply_frame_to_state(state, raw_frac)
+    assert state.status.current_temp == 20.8
+    assert state.status.target_temp == 21.0
+
 
 def test_parse_programs_response():
     raw_7_to_9 = bytes.fromhex(

@@ -157,8 +157,11 @@ def decode_status(payload: bytes) -> ThermostatStatus | None:
     if len(payload) < 8:
         return None
 
-    # Byte 0 = integer °C, Byte 1 = tenths (0..9)
-    current_temp = round(payload[0] + (payload[1] / 10.0), 1)
+    # Bytes 0..1 = integer °C (little-endian signed), Byte 2 = tenths (0..9)
+    # Example: 14 00 08 -> 20.8 °C; 15 00 00 -> 21.0 °C
+    whole_temp = int.from_bytes(payload[0:2], "little", signed=True)
+    tenths = payload[2]
+    current_temp = round(whole_temp + (tenths / 10.0) * (-1 if whole_temp < 0 else 1), 1)
     program_id = payload[3]
     mode_byte = payload[4]
     target_temp = decode_temp(payload[5])
