@@ -20,8 +20,10 @@ from .const import (
 )
 from .protocol import (
     DeviceState,
+    WeeklyProgram,
     apply_frame_to_state,
     build_control_frame,
+    build_program_write_frame,
     build_programs_read_frames,
     build_status_poll_frame,
 )
@@ -167,4 +169,13 @@ class PtWifiMqttClient:
     ) -> bool:
         """Send a 0x0002 control command (program, mode, target temperature)."""
         frame = build_control_frame(program_id, mode, target_temp)
+        return await self._async_send_and_wait(frame, timeout=timeout)
+
+    async def async_write_program(
+        self,
+        program: WeeklyProgram,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Write a weekly heating program (0x000D) to the thermostat."""
+        frame = build_program_write_frame(program)
         return await self._async_send_and_wait(frame, timeout=timeout)

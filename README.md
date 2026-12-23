@@ -25,3 +25,26 @@ Custom integrace pro **Home Assistant** pro termostaty **Elektrobock BT725 WiFi*
 ### Přes HACS (vlastní repozitář)
 1. V HACS → **Integrace** → menu `⋮` → **Vlastní repozitáře** → přidej URL `https://github.com/pipikej/elektrobock-pt-wifi-ha` (kategorie **Integrace**).
 2. Nainstaluj, restartuj Home Assistant a přidej integraci **Elektrobock EOB PT-WiFi** přes *Nastavení → Zařízení a služby*.
+
+## Úprava týdenních programů z Home Assistantu
+
+Integrace registruje akci `eob_pt_wifi.set_program`, kterou lze volat z *Nástroje pro vývojáře → Akce* nebo z libovolné automatizace (nevyplněné dny a název zůstanou zachovány):
+
+```yaml
+action: eob_pt_wifi.set_program
+data:
+  program_id: 5
+  name: "Vikend"
+  weekdays:
+    - time: "06:00"
+      temp: 18.0
+    - time: "07:00"
+      temp: 21.0
+    - time: "21:00"
+      temp: 18.0
+  weekend:
+    - time: "08:00"
+      temp: 21.5
+    - time: "22:00"
+      temp: 18.0
+```

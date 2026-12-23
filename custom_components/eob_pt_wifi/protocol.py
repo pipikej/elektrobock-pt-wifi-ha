@@ -45,6 +45,40 @@ class ThermostatStatus:
 
 
 @dataclass
+class ProgramSlot:
+    """Single time/temperature transition in a daily schedule."""
+
+    time: str  # "HH:MM" (10-minute resolution)
+    temp: float  # °C (0.5°C resolution)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"time": self.time, "temp": self.temp}
+
+
+DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+SLOTS_PER_DAY = 6
+
+
+@dataclass
+class WeeklyProgram:
+    """Full 7-day weekly heating program (0x800D / 0x000D)."""
+
+    program_id: int
+    name: str
+    days: dict[str, list[ProgramSlot]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "program_id": self.program_id,
+            "name": self.name,
+            "days": {
+                day: [slot.to_dict() for slot in self.days.get(day, [])]
+                for day in DAY_KEYS
+            },
+        }
+
+
+@dataclass
 class DeviceState:
     """Aggregated state parsed from MQTT responses."""
 
@@ -53,6 +87,7 @@ class DeviceState:
     device_type_from_fw: int | None = None
     device_time: datetime | None = None
     programs: dict[int, str] = field(default_factory=dict)
+    program_schedules: dict[int, WeeklyProgram] = field(default_factory=dict)
     raw_items: dict[int, bytes] = field(default_factory=dict)
 
 
@@ -65,6 +100,26 @@ def encode_temp(temp: float) -> int:
 def decode_temp(raw_byte: int) -> float:
     """Decode half-degree byte to °C (e.g. 0x2a -> 21.0)."""
     return raw_byte / 2.0
+
+
+def encode_time_byte(time_str: str) -> int:
+    """Encode 'HH:MM' into BT725 time byte: (hour << 3) | (minute // 10)."""
+    parts = time_str.strip().split(":")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid time format '{time_str}', expected 'HH:MM'")
+    hour = int(parts[0])
+    minute = int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Time out of range: '{time_str}'")
+    ten_min = min(5, minute // 10)
+    return (hour << 3) | ten_min
+
+
+def decode_time_byte(raw_byte: int) -> str:
+    """Decode BT725 time byte into 'HH:MM'."""
+    hour = (raw_byte >> 3) & 0x1F
+    minute = (raw_byte & 0x07) * 10
+    return f"{hour:02d}:{minute:02d}"
 
 
 def build_tlv(item_id: int, payload: bytes = b"") -> bytes:
@@ -117,6 +172,32 @@ def build_control_frame(program_id: int, mode: str, target_temp: float) -> bytes
 
     temp_byte = encode_temp(target_temp)
     return build_frame([build_tlv(TLV_STATUS, bytes([prog, mode_byte, temp_byte]))])
+
+
+def build_program_write_frame(program: WeeklyProgram) -> bytes:
+    """Build a 110-byte 0x000D weekly program write frame."""
+    prog_id = max(1, min(9, int(program.program_id)))
+    payload = bytearray()
+    payload.append(prog_id)
+
+    for day in DAY_KEYS:
+        slots = list(program.days.get(day, []))
+        if not slots:
+            slots = [ProgramSlot("00:00", 18.0)]
+        # Pad to 6 slots by repeating the last slot (matches official app behavior)
+        while len(slots) < SLOTS_PER_DAY:
+            slots.append(slots[-1])
+        for slot in slots[:SLOTS_PER_DAY]:
+            payload.append(encode_time_byte(slot.time))
+            payload.append(encode_temp(slot.temp))
+
+    payload.append(0x00)
+
+    # 16-byte null-padded name (latin-1/ASCII)
+    encoded_name = program.name.encode("latin-1", errors="ignore")[:16]
+    payload.extend(encoded_name.ljust(16, b"\x00"))
+
+    return build_frame([build_tlv(TLV_PROGRAM, bytes(payload))])
 
 
 def parse_frame(data: bytes) -> dict[int, bytes]:
@@ -218,9 +299,9 @@ def decode_datetime(payload: bytes) -> datetime | None:
         return None
 
 
-def decode_programs(packed_payload: bytes) -> dict[int, str]:
-    """Decode one or more 0x800D program payloads into {program_id: name}."""
-    programs: dict[int, str] = {}
+def decode_programs(packed_payload: bytes) -> dict[int, WeeklyProgram]:
+    """Decode one or more 0x800D program payloads into {program_id: WeeklyProgram}."""
+    programs: dict[int, WeeklyProgram] = {}
     offset = 0
     while offset + 2 <= len(packed_payload):
         plen = int.from_bytes(packed_payload[offset : offset + 2], "big")
@@ -231,9 +312,22 @@ def decode_programs(packed_payload: bytes) -> dict[int, str]:
         offset += plen
         if len(chunk) >= 102:
             prog_id = chunk[0]
-            # Last 16 bytes: null-terminated ASCII/Latin-1 program name
+            days: dict[str, list[ProgramSlot]] = {}
+            pos = 1
+            for day in DAY_KEYS:
+                day_slots: list[ProgramSlot] = []
+                for _ in range(SLOTS_PER_DAY):
+                    t_str = decode_time_byte(chunk[pos])
+                    temp_val = decode_temp(chunk[pos + 1])
+                    day_slots.append(ProgramSlot(time=t_str, temp=temp_val))
+                    pos += 2
+                days[day] = day_slots
             raw_name = chunk[86:102].split(b"\x00", 1)[0].decode("latin-1", errors="ignore").strip()
-            programs[prog_id] = raw_name or f"Program {prog_id}"
+            programs[prog_id] = WeeklyProgram(
+                program_id=prog_id,
+                name=raw_name or f"Program {prog_id}",
+                days=days,
+            )
     return programs
 
 
@@ -264,7 +358,9 @@ def apply_frame_to_state(state: DeviceState, data: bytes) -> dict[str, Any]:
         elif item_id == (READ_FLAG | TLV_PROGRAM):
             progs = decode_programs(payload)
             if progs:
-                state.programs.update(progs)
+                for pid, prog in progs.items():
+                    state.programs[pid] = prog.name
+                    state.program_schedules[pid] = prog
                 updated["programs"] = progs
 
     return updated

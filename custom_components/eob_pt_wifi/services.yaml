@@ -1,0 +1,83 @@
+set_program:
+  name: Nastavit týdenní program
+  description: >-
+    Upraví název a/nebo časový rozvrh jednoho z 9 týdenních programů přímo v
+    termostatu Elektrobock BT725 WiFi. Nevyplněné dny a název zůstanou beze změny.
+  fields:
+    program_id:
+      name: Číslo programu
+      description: Číslo programu (1 až 9).
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 9
+          mode: box
+    name:
+      name: Název programu
+      description: Volitelný nový název programu (max. 16 znaků).
+      required: false
+      example: "Hlavni"
+      selector:
+        text:
+    all_days:
+      name: Všechny dny (Po–Ne)
+      description: Seznam až 6 změn času a teploty (po 10 minutách a 0,5 °C) pro všechny dny.
+      required: false
+      example:
+        - time: "06:00"
+          temp: 18.0
+        - time: "07:00"
+          temp: 21.0
+        - time: "21:00"
+          temp: 18.0
+      selector:
+        object:
+    weekdays:
+      name: Pracovní dny (Po–Pá)
+      description: Seznam až 6 změn pro pondělí až pátek.
+      required: false
+      selector:
+        object:
+    weekend:
+      name: Víkend (So–Ne)
+      description: Seznam až 6 změn pro sobotu a neděli.
+      required: false
+      selector:
+        object:
+    mon:
+      name: Pondělí
+      required: false
+      selector:
+        object:
+    tue:
+      name: Úterý
+      required: false
+      selector:
+        object:
+    wed:
+      name: Středa
+      required: false
+      selector:
+        object:
+    thu:
+      name: Čtvrtek
+      required: false
+      selector:
+        object:
+    fri:
+      name: Pátek
+      required: false
+      selector:
+        object:
+    sat:
+      name: Sobota
+      required: false
+      selector:
+        object:
+    sun:
+      name: Neděle
+      required: false
+      selector:
+        object:

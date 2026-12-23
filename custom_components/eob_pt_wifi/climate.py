@@ -132,9 +132,14 @@ class EobPtWifiClimate(CoordinatorEntity[EobPtWifiCoordinator], ClimateEntity):
         if not state or not state.status:
             return {}
         st = state.status
+        active_sched = state.program_schedules.get(st.program_id)
         return {
             "program_id": st.program_id,
             "program_name": state.programs.get(st.program_id),
+            "active_program_schedule": active_sched.to_dict()["days"] if active_sched else None,
+            "all_programs": {
+                pid: prog.to_dict() for pid, prog in sorted(state.program_schedules.items())
+            },
             "is_temp_override": st.is_temp_override,
             "aux_temp": st.aux_temp,
             "firmware": state.firmware or self._device.firmware,

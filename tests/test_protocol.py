@@ -20,8 +20,11 @@ for mod_name in ("const", "protocol"):
 
 from eob_pt_wifi.protocol import (  # noqa: E402
     DeviceState,
+    ProgramSlot,
+    WeeklyProgram,
     apply_frame_to_state,
     build_control_frame,
+    build_program_write_frame,
     build_programs_read_frames,
     build_status_poll_frame,
 )
@@ -125,6 +128,55 @@ def test_parse_programs_response():
     assert state.programs[9] == "Hlavni"
 
 
+def test_program_write_roundtrip_matches_capture():
+    captured_response = bytes.fromhex(
+        "ff ff 40 6a 80 0d 40 66 05 "
+        "40 2a 48 24 78 2a 90 2c b8 24 b8 24 "
+        "40 2a 48 24 78 2a 90 2c b8 24 b8 24 "
+        "40 1a 48 24 78 3a 90 37 b8 2d b8 2d "
+        "40 2a 48 24 78 2a 90 2c b8 24 b8 24 "
+        "40 2a 48 24 78 2a 90 2c b8 24 b8 24 "
+        "40 2a 90 2c b0 24 b0 24 b0 24 b0 24 "
+        "40 2a 90 2c b0 24 b0 24 b0 24 b0 24 "
+        "00 74 65 73 74 00 00 00 00 00 00 00 00 00 00 00 00"
+    )
+    expected_write = bytes.fromhex(
+        "7f ff 00 6a 00 0d 00 66 05 "
+        "40 2a 48 24 78 2a 90 2c b8 24 b8 24 "
+        "40 2a 48 24 78 2a 90 2c b8 24 b8 24 "
+        "40 1a 48 24 78 3a 90 37 b8 2d b8 2d "
+        "40 2a 48 24 78 2a 90 2c b8 24 b8 24 "
+        "40 2a 48 24 78 2a 90 2c b8 24 b8 24 "
+        "40 2a 90 2c b0 24 b0 24 b0 24 b0 24 "
+        "40 2a 90 2c b0 24 b0 24 b0 24 b0 24 "
+        "00 74 65 73 74 00 00 00 00 00 00 00 00 00 00 00 00"
+    )
+
+    state = DeviceState()
+    apply_frame_to_state(state, captured_response)
+    prog = state.program_schedules[5]
+    assert prog.name == "test"
+    assert prog.days["wed"][0] == ProgramSlot("08:00", 13.0)
+    assert prog.days["wed"][2] == ProgramSlot("15:00", 29.0)
+    assert prog.days["wed"][3] == ProgramSlot("18:00", 27.5)
+    assert prog.days["wed"][4] == ProgramSlot("23:00", 22.5)
+
+    # Exact byte-for-byte round-trip match against captured TX frame!
+    assert build_program_write_frame(prog) == expected_write
+
+    # Also test automatic padding when fewer than 6 slots are passed
+    short_prog = WeeklyProgram(
+        program_id=5,
+        name="test",
+        days={
+            **prog.days,
+            "sat": [ProgramSlot("08:00", 21.0), ProgramSlot("18:00", 22.0), ProgramSlot("22:00", 18.0)],
+            "sun": [ProgramSlot("08:00", 21.0), ProgramSlot("18:00", 22.0), ProgramSlot("22:00", 18.0)],
+        },
+    )
+    assert build_program_write_frame(short_prog) == expected_write
+
+
 if __name__ == "__main__":
     test_build_status_poll_frame()
     test_build_programs_read_frames()
@@ -132,4 +184,5 @@ if __name__ == "__main__":
     test_parse_initial_status_response()
     test_parse_override_and_manu_responses()
     test_parse_programs_response()
+    test_program_write_roundtrip_matches_capture()
     print("All protocol tests passed!")

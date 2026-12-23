@@ -14,7 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import EobApiClient, EobApiError, EobDeviceInfo
 from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
 from .mqtt_client import PtWifiMqttClient
-from .protocol import DeviceState
+from .protocol import DAY_KEYS, DeviceState, ProgramSlot, WeeklyProgram
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +83,45 @@ class EobPtWifiCoordinator(DataUpdateCoordinator[dict[int, DeviceState]]):
         """Send control command and update HA state."""
         client = self.clients[device_id]
         await client.async_set_control(program_id, mode, target_temp, timeout=5.0)
+        self.async_set_updated_data(
+            {dev_id: c.state for dev_id, c in self.clients.items()}
+        )
+
+    async def async_set_program(
+        self,
+        device_id: int,
+        program_id: int,
+        name: str | None = None,
+        day_updates: dict[str, list[dict]] | None = None,
+    ) -> None:
+        """Merge updates into an existing weekly program and write it via MQTT."""
+        client = self.clients[device_id]
+        existing = client.state.program_schedules.get(program_id)
+
+        if existing is not None:
+            merged_days = {
+                day: list(existing.days.get(day, []))
+                for day in DAY_KEYS
+            }
+            merged_name = name if name is not None else existing.name
+        else:
+            merged_days = {day: [ProgramSlot("00:00", 18.0)] for day in DAY_KEYS}
+            merged_name = name if name is not None else f"Program {program_id:03d}"
+
+        if day_updates:
+            for day, raw_slots in day_updates.items():
+                if day in DAY_KEYS and raw_slots:
+                    merged_days[day] = [
+                        ProgramSlot(time=str(s["time"]), temp=float(s["temp"]))
+                        for s in raw_slots
+                    ]
+
+        updated_prog = WeeklyProgram(
+            program_id=program_id,
+            name=merged_name,
+            days=merged_days,
+        )
+        await client.async_write_program(updated_prog, timeout=5.0)
         self.async_set_updated_data(
             {dev_id: c.state for dev_id, c in self.clients.items()}
         )
