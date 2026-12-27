@@ -24,6 +24,7 @@ from .const import (
     TLV_VERSION,
     WRITE_MODE_AUTO,
     WRITE_MODE_MANU,
+    WRITE_MODE_MANU_TEMP,
     WRITE_MODE_OFF,
 )
 
@@ -157,7 +158,7 @@ def build_control_frame(program_id: int, mode: str, target_temp: float) -> bytes
 
     Args:
         program_id: Program number 1..9.
-        mode: "auto", "manu", or "off".
+        mode: "auto", "manu", "manu_temp", or "off".
         target_temp: Target temperature in °C (0.5°C steps).
     """
     prog = max(1, min(9, int(program_id)))
@@ -165,6 +166,8 @@ def build_control_frame(program_id: int, mode: str, target_temp: float) -> bytes
         mode_byte = WRITE_MODE_AUTO
     elif mode == "manu":
         mode_byte = WRITE_MODE_MANU
+    elif mode == "manu_temp":
+        mode_byte = WRITE_MODE_MANU_TEMP
     elif mode == "off":
         mode_byte = WRITE_MODE_OFF
     else:
@@ -172,6 +175,35 @@ def build_control_frame(program_id: int, mode: str, target_temp: float) -> bytes
 
     temp_byte = encode_temp(target_temp)
     return build_frame([build_tlv(TLV_STATUS, bytes([prog, mode_byte, temp_byte]))])
+
+
+def get_scheduled_temp(program: WeeklyProgram, now: datetime) -> float | None:
+    """Return the active scheduled target temperature for `program` at `now`."""
+    day_idx = now.weekday()  # 0=mon .. 6=sun
+    now_mins = now.hour * 60 + now.minute
+
+    def _slot_mins(slot: ProgramSlot) -> int:
+        h, m = slot.time.split(":")
+        return int(h) * 60 + int(m)
+
+    today_slots = program.days.get(DAY_KEYS[day_idx], [])
+    best_temp: float | None = None
+    best_mins = -1
+    for slot in today_slots:
+        sm = _slot_mins(slot)
+        if sm <= now_mins and sm >= best_mins:
+            best_mins = sm
+            best_temp = slot.temp
+
+    if best_temp is not None:
+        return best_temp
+
+    # Before the first slot of today: carry over the last slot of yesterday.
+    prev_slots = program.days.get(DAY_KEYS[(day_idx - 1) % 7], [])
+    if prev_slots:
+        return max(prev_slots, key=_slot_mins).temp
+
+    return None
 
 
 def build_program_write_frame(program: WeeklyProgram) -> bytes:
@@ -201,17 +233,20 @@ def build_program_write_frame(program: WeeklyProgram) -> bytes:
 
 
 def parse_frame(data: bytes) -> dict[int, bytes]:
-    """Parse an incoming 0xFFFF response frame into {tlv_id: payload}."""
+    """Parse an incoming 0xFFFF response frame or bare TLV push frame into {tlv_id: payload}."""
     if len(data) < 4:
         return {}
 
     frame_type = int.from_bytes(data[0:2], "big")
-    if frame_type != FRAME_RESPONSE:
+    if frame_type == FRAME_RESPONSE:
+        raw_len = int.from_bytes(data[2:4], "big")
+        body_len = raw_len & ~LENGTH_RESPONSE_FLAG
+        body = data[4 : 4 + body_len]
+    elif frame_type & READ_FLAG:
+        # Unsolicited thermostat push frames arrive as bare TLVs without the 0xFFFF header
+        body = data
+    else:
         return {}
-
-    raw_len = int.from_bytes(data[2:4], "big")
-    body_len = raw_len & ~LENGTH_RESPONSE_FLAG
-    body = data[4 : 4 + body_len]
 
     items: dict[int, bytes] = {}
     offset = 0
@@ -246,6 +281,7 @@ def decode_status(payload: bytes) -> ThermostatStatus | None:
     program_id = payload[3]
     mode_byte = payload[4]
     target_temp = decode_temp(payload[5])
+    relay_byte = payload[6]
     flags_byte = payload[7]
     aux_temp = decode_temp(payload[9]) if len(payload) >= 10 else None
 
@@ -256,7 +292,7 @@ def decode_status(payload: bytes) -> ThermostatStatus | None:
     else:
         mode = "manu"
 
-    is_heating = bool(flags_byte & STATUS_FLAG_HEATING_BIT)
+    is_heating = bool(relay_byte & STATUS_FLAG_HEATING_BIT)
     is_temp_override = bool(flags_byte & STATUS_FLAG_TEMP_OVERRIDE_BIT)
 
     return ThermostatStatus(

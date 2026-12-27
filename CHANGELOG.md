@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+- Fixed boiler heating status detection (`0x8002` byte 6 bit `0x40` instead of byte 7 bit `0x10`).
+- Fixed switching weekly programs (`preset_mode`) and returning to `AUTO` mode so they send the active scheduled temperature instead of the previous temperature (avoiding stuck `*` manual override).
+- Fixed setting target temperature in `MANU` (`HEAT`) mode using mode byte `0x20` instead of `0x24`.
+- Added parsing for unsolicited bare-TLV thermostat push frames (without the `0xFFFF` outer header).
+
 ## 0.2.1
 - Added integration brand icon (`brand/icon.png`) for Home Assistant UI and HACS validation.
 

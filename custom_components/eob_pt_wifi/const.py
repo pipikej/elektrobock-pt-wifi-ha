@@ -46,6 +46,7 @@ READ_FLAG = 0x8000
 # Mode constants for write 0x0002 byte[1]
 WRITE_MODE_AUTO = 0x21
 WRITE_MODE_MANU = 0x24
+WRITE_MODE_MANU_TEMP = 0x20
 WRITE_MODE_OFF = 0x20
 
 # Status flags in 0x8002
@@ -53,8 +54,10 @@ WRITE_MODE_OFF = 0x20
 STATUS_MODE_AUTO_BIT = 0x01
 STATUS_MODE_ON_BIT = 0x08
 
-# byte[7]: bit 4 (0x10) = heating/relay active; bit 7 (0x80) = temp override in AUTO
-STATUS_FLAG_HEATING_BIT = 0x10
+# byte[6]: bit 6 (0x40) = heating/boiler relay active
+STATUS_FLAG_HEATING_BIT = 0x40
+
+# byte[7]: bit 7 (0x80) = temp override (*) in AUTO
 STATUS_FLAG_TEMP_OVERRIDE_BIT = 0x80
 
 # Temperature limits (°C, 0.5°C steps)

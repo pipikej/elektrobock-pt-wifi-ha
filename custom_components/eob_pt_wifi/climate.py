@@ -16,11 +16,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .api import EobDeviceInfo
 from .const import DOMAIN, MANUFACTURER, TEMP_MAX, TEMP_MIN, TEMP_STEP
 from .coordinator import EobPtWifiCoordinator
-from .protocol import DeviceState
+from .protocol import DeviceState, get_scheduled_temp
 
 HVAC_TO_EOB_MODE = {
     HVACMode.AUTO: "auto",
@@ -146,6 +147,17 @@ class EobPtWifiClimate(CoordinatorEntity[EobPtWifiCoordinator], ClimateEntity):
             "raw_status_hex": st.raw_hex,
         }
 
+    def _scheduled_temp_for(self, prog_id: int, fallback: float) -> float:
+        """Look up the current scheduled temperature for `prog_id` to avoid '*' override."""
+        state = self._state
+        if state:
+            prog = state.program_schedules.get(prog_id)
+            if prog is not None:
+                sched_temp = get_scheduled_temp(prog, dt_util.now())
+                if sched_temp is not None:
+                    return sched_temp
+        return fallback
+
     async def async_set_temperature(self, **kwargs: Any) -> None:
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is None:
@@ -153,12 +165,11 @@ class EobPtWifiClimate(CoordinatorEntity[EobPtWifiCoordinator], ClimateEntity):
         state = self._state
         prog_id = state.status.program_id if state and state.status else 1
         mode = state.status.mode if state and state.status else "auto"
-        if mode == "off":
-            mode = "manu"
+        write_mode = "manu_temp" if mode in ("manu", "off") else "auto"
         await self.coordinator.async_set_control(
             self._device.device_id,
             program_id=prog_id,
-            mode=mode,
+            mode=write_mode,
             target_temp=float(temp),
         )
 
@@ -168,7 +179,12 @@ class EobPtWifiClimate(CoordinatorEntity[EobPtWifiCoordinator], ClimateEntity):
             return
         state = self._state
         prog_id = state.status.program_id if state and state.status else 1
-        target_temp = state.status.target_temp if state and state.status else 20.0
+        fallback_temp = state.status.target_temp if state and state.status else 20.0
+        target_temp = (
+            self._scheduled_temp_for(prog_id, fallback_temp)
+            if eob_mode == "auto"
+            else fallback_temp
+        )
         await self.coordinator.async_set_control(
             self._device.device_id,
             program_id=prog_id,
@@ -182,7 +198,8 @@ class EobPtWifiClimate(CoordinatorEntity[EobPtWifiCoordinator], ClimateEntity):
         except (ValueError, IndexError):
             return
         state = self._state
-        target_temp = state.status.target_temp if state and state.status else 20.0
+        fallback_temp = state.status.target_temp if state and state.status else 20.0
+        target_temp = self._scheduled_temp_for(prog_id, fallback_temp)
         await self.coordinator.async_set_control(
             self._device.device_id,
             program_id=prog_id,
