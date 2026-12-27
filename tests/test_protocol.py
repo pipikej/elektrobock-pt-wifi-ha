@@ -27,6 +27,7 @@ from eob_pt_wifi.protocol import (  # noqa: E402
     build_program_write_frame,
     build_programs_read_frames,
     build_status_poll_frame,
+    get_scheduled_temp,
 )
 
 
@@ -49,6 +50,7 @@ def test_build_control_frames_match_captures():
     assert build_control_frame(1, "auto", 20.0) == bytes.fromhex("7f ff 00 07 00 02 00 03 01 21 28")
     assert build_control_frame(1, "auto", 21.0) == bytes.fromhex("7f ff 00 07 00 02 00 03 01 21 2a")
     assert build_control_frame(1, "manu", 21.0) == bytes.fromhex("7f ff 00 07 00 02 00 03 01 24 2a")
+    assert build_control_frame(1, "manu_temp", 22.0) == bytes.fromhex("7f ff 00 07 00 02 00 03 01 20 2c")
 
 
 def test_parse_initial_status_response():
@@ -66,7 +68,7 @@ def test_parse_initial_status_response():
     assert state.status.target_temp == 21.0
     assert state.status.program_id == 1
     assert state.status.mode == "auto"
-    assert state.status.is_heating is True
+    assert state.status.is_heating is False
     assert state.status.is_temp_override is False
     assert state.firmware == "20.04"
     assert state.device_type_from_fw == 17
@@ -76,13 +78,35 @@ def test_parse_initial_status_response():
 def test_parse_override_and_manu_responses():
     state = DeviceState()
 
-    # Temp lowered in AUTO -> override flag 0x80 set, heating bit 0x10 cleared
+    # Temp lowered in AUTO -> override flag 0x80 set, relay byte 0x00 (not heating)
     raw_override = bytes.fromhex("ff ff 40 0e 80 02 40 0a 15 00 00 01 09 28 00 a0 00 29")
     apply_frame_to_state(state, raw_override)
     assert state.status.target_temp == 20.0
     assert state.status.mode == "auto"
     assert state.status.is_heating is False
     assert state.status.is_temp_override is True
+
+    # Heating active -> byte 6 bit 0x40 set
+    raw_heating = bytes.fromhex("ff ff 40 0e 80 02 40 0a 14 00 04 01 09 2a 40 20 00 29")
+    apply_frame_to_state(state, raw_heating)
+    assert state.status.current_temp == 20.4
+    assert state.status.target_temp == 21.0
+    assert state.status.mode == "auto"
+    assert state.status.is_heating is True
+    assert state.status.is_temp_override is False
+
+    # Bare TLV push frame (without 0xFFFF header)
+    raw_bare_idle = bytes.fromhex("80 02 40 0a 14 00 04 02 09 24 00 20 00 29")
+    apply_frame_to_state(state, raw_bare_idle)
+    assert state.status.program_id == 2
+    assert state.status.target_temp == 18.0
+    assert state.status.is_heating is False
+
+    raw_bare_heating = bytes.fromhex("80 02 40 0a 14 00 04 01 09 2a 40 20 00 29")
+    apply_frame_to_state(state, raw_bare_heating)
+    assert state.status.program_id == 1
+    assert state.status.target_temp == 21.0
+    assert state.status.is_heating is True
 
     # Switched to MANU -> byte 4 = 0x08
     raw_manu = bytes.fromhex("ff ff 40 0e 80 02 40 0a 15 00 00 01 08 2a 00 20 00 29")
@@ -177,6 +201,28 @@ def test_program_write_roundtrip_matches_capture():
     assert build_program_write_frame(short_prog) == expected_write
 
 
+def test_get_scheduled_temp():
+    prog = WeeklyProgram(
+        program_id=1,
+        name="P1",
+        days={
+            "mon": [ProgramSlot("06:00", 21.0), ProgramSlot("22:00", 18.0)],
+            "tue": [ProgramSlot("06:00", 21.5), ProgramSlot("22:00", 18.5)],
+            "wed": [ProgramSlot("06:00", 21.0), ProgramSlot("22:00", 18.0)],
+            "thu": [ProgramSlot("06:00", 21.0), ProgramSlot("22:00", 18.0)],
+            "fri": [ProgramSlot("06:00", 21.0), ProgramSlot("22:00", 18.0)],
+            "sat": [ProgramSlot("08:00", 22.0), ProgramSlot("23:00", 19.0)],
+            "sun": [ProgramSlot("08:00", 22.0), ProgramSlot("22:00", 17.5)],
+        },
+    )
+    # Monday 10:00 -> 21.0
+    assert get_scheduled_temp(prog, datetime(2026, 12, 28, 10, 0)) == 21.0
+    # Monday 05:30 (before first slot) -> carries over Sunday's last slot (17.5)
+    assert get_scheduled_temp(prog, datetime(2026, 12, 28, 5, 30)) == 17.5
+    # Tuesday 22:00 (exact boundary) -> 18.5
+    assert get_scheduled_temp(prog, datetime(2026, 12, 29, 22, 0)) == 18.5
+
+
 if __name__ == "__main__":
     test_build_status_poll_frame()
     test_build_programs_read_frames()
@@ -185,4 +231,5 @@ if __name__ == "__main__":
     test_parse_override_and_manu_responses()
     test_parse_programs_response()
     test_program_write_roundtrip_matches_capture()
+    test_get_scheduled_temp()
     print("All protocol tests passed!")
